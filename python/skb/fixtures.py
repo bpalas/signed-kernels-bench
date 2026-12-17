@@ -1,5 +1,3 @@
-"""Small graphs on which every implementation must match the Julia reference."""
-
 from pathlib import Path
 
 from skb.graph import write_tsv

@@ -1,5 +1,3 @@
-"""Every implementation must reproduce the Julia reference in fixtures/."""
-
 import json
 import math
 from pathlib import Path

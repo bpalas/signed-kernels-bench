@@ -1,6 +1,3 @@
-"""How to run each implementation. All share the subcommands documented in
-the plan (measure, eig, pcd-replay, cl1-stats)."""
-
 from __future__ import annotations
 
 import importlib.util
