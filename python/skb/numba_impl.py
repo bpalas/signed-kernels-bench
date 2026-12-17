@@ -5,6 +5,11 @@ import time
 
 T0 = time.perf_counter()
 
+import os
+
+for _var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_var, "1")
+
 import argparse
 import json
 import resource
@@ -128,8 +133,11 @@ def pol_e(csr, x):
     return float("nan") if total == 0 else (ip + en - in_ - ep) / total
 
 
-def leading(csr, n):
-    A = sp.csr_matrix((csr[2], csr[1], csr[0]), shape=(n, n))
+def to_scipy(csr, n):
+    return sp.csr_matrix((csr[2], csr[1], csr[0]), shape=(n, n))
+
+
+def leading(A, n):
     vals, vecs = eigsh(A, k=1, which="LA", v0=np.full(n, 1 / np.sqrt(n)), tol=1e-10,
                        ncv=min(n, 60))
     u = vecs[:, 0] / np.linalg.norm(vecs[:, 0])
@@ -146,38 +154,45 @@ class Kernels:
     def permute(self, seed):
         return build_csr(self.g.n, self.g.u, self.g.v, shuffled(self.g.sign, seed))
 
+    def random_start(self, seed):
+        return np.random.default_rng(seed).integers(0, 3, self.g.n)
+
     def random_search(self, csr, seed):
-        rng = np.random.default_rng(seed)
-        x0 = rng.integers(0, 3, self.g.n)
-        return pcd_search(*csr, x0, NO_ORDERS, seed, 1.0, self.beta, 50)
+        return pcd_search(*csr, self.random_start(seed), NO_ORDERS, seed, 1.0, self.beta, 50)
 
     def cl1_replicate(self, seed):
         csr = self.permute(seed)
-        _, u = leading(csr, self.g.n)
+        _, u = leading(to_scipy(csr, self.g.n), self.g.n)
         candidates = [self.random_search(csr, seed * 7 + r) for r in range(1, 6)]
         init = np.where(u >= 0, 1, 2).astype(np.int64)
         candidates.append(pcd_search(*csr, init, NO_ORDERS, seed * 7 + 6, 1.0, self.beta, 50))
         scores = [objective(csr, x, 1.0, self.beta) for x in candidates]
         return pol_e(csr, candidates[int(np.argmax(scores))])
 
-    def run(self, kernel, seed):
-        if kernel == "permute_signs":
-            t = time.perf_counter()
-            self.permute(seed)
-            return time.perf_counter() - t
-        if kernel == "cl1_replicate":
-            t = time.perf_counter()
-            self.cl1_replicate(seed)
-            return time.perf_counter() - t
-        csr = self.permute(seed)
-        t = time.perf_counter()
+    def prepare(self, kernel, seed):
         if kernel == "leading_eigen":
-            leading(csr, self.g.n)
+            return to_scipy(self.permute(seed), self.g.n)
+        if kernel == "pcd_local_search":
+            return self.permute(seed), self.random_start(seed)
+        return None
+
+    def execute(self, kernel, seed, inputs):
+        t = time.perf_counter()
+        if kernel == "permute_signs":
+            self.permute(seed)
+        elif kernel == "cl1_replicate":
+            self.cl1_replicate(seed)
+        elif kernel == "leading_eigen":
+            leading(inputs, self.g.n)
         elif kernel == "pcd_local_search":
-            self.random_search(csr, seed)
+            csr, x0 = inputs
+            pcd_search(*csr, x0, NO_ORDERS, seed, 1.0, self.beta, 50)
         else:
             raise SystemExit(f"unknown kernel {kernel}")
         return time.perf_counter() - t
+
+    def run(self, kernel, seed):
+        return self.execute(kernel, seed, self.prepare(kernel, seed))
 
 
 _WORKER = None
@@ -189,9 +204,19 @@ def _init(path, kernel):
     _WORKER.run(kernel, 10**9)
 
 
-def _run(args):
+def _worker_stats():
+    return os.getpid(), resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+
+
+def _warm(args):
     kernel, seed = args
-    return _WORKER.run(kernel, seed)
+    _WORKER.run(kernel, seed)
+    return _worker_stats()
+
+
+def _task(args):
+    kernel, seed, inputs = args
+    return (_WORKER.execute(kernel, seed, inputs),) + _worker_stats()
 
 
 def _cl1(seed):
@@ -222,14 +247,20 @@ def main():
             for r in range(1, a.reps + 1):
                 print(f"{a.kernel},1,{r},{k.run(a.kernel, a.seed + r)},{rss_mb()}")
         else:
+            seeds = [a.seed + r for r in range(1, a.reps + 1)]
+            tasks = [(a.kernel, s, k.prepare(a.kernel, s)) for s in seeds]
             with ProcessPoolExecutor(a.threads, initializer=_init, initargs=(a.graph, a.kernel)) as pool:
-                list(pool.map(_run, [(a.kernel, 10**9 + i) for i in range(a.threads)]))
+                stats = list(pool.map(_warm, [(a.kernel, 10**9 + i) for i in range(a.threads)]))
                 t = time.perf_counter()
-                list(pool.map(_run, [(a.kernel, a.seed + r) for r in range(1, a.reps + 1)]))
+                results = list(pool.map(_task, tasks))
                 wall = time.perf_counter() - t
-            print(f"{a.kernel},{a.threads},-1,{wall / a.reps},{rss_mb()}")
+            peaks = {}
+            for pid, kb in stats + [r[1:] for r in results]:
+                peaks[pid] = max(peaks.get(pid, 0), kb)
+            total = (sum(peaks.values()) + resource.getrusage(resource.RUSAGE_SELF).ru_maxrss) / 1024
+            print(f"{a.kernel},{a.threads},-1,{wall / a.reps},{total}")
     elif a.sub == "eig":
-        value, u = leading(build_csr(g.n, g.u, g.v, g.sign), g.n)
+        value, u = leading(to_scipy(build_csr(g.n, g.u, g.v, g.sign), g.n), g.n)
         print(json.dumps({"value": value, "vector": u.tolist()}))
     elif a.sub == "pcd-replay":
         with open(a.fixture) as f:
