@@ -1,0 +1,187 @@
+# Benchmark de kernels para redes con signo: diseño
+
+Fecha: 2026-12-17. Estado: aprobado en conversación, pendiente de revisión escrita.
+
+## Para qué
+
+El repo del paper (`signed-networks-cleavages`) calcula las cuatro cláusulas
+de clivaje (DF4) con un núcleo en Julia. Antes de fijar el stack definitivo
+queremos medir si conviene otro lenguaje para ese núcleo, pensando en dos
+cosas:
+
+1. Escalar a redes de hasta ~1M de aristas.
+2. Poder distribuir después la herramienta para usuarios de Python (`pip`).
+
+Este repo mide el mismo núcleo en cuatro implementaciones y entrega una
+recomendación con números. No reemplaza al pipeline del paper ni toca su
+código: es una herramienta de decisión.
+
+## Candidatos
+
+| Implementación | Vector propio líder | Cómo se llama desde Python |
+|---|---|---|
+| Julia (`SignedRoles` del repo del paper) | KrylovKit (`eigsolve`, Krylov-Schur) | proceso aparte |
+| Rust | Lanczos con reinicio propio (el ecosistema no trae un solver disperso maduro) | PyO3 + maturin, y binario propio |
+| C++ | Spectra (Lanczos con reinicio implícito, header-only) sobre Eigen | pybind11, y binario propio |
+| Python + Numba | `scipy.sparse.linalg.eigsh` (ARPACK) | nativo |
+
+Cada implementación usa el solver maduro de su ecosistema cuando existe. Que
+Rust necesite uno propio es parte de lo que se mide: costo de desarrollo y
+riesgo.
+
+## Kernels
+
+Los cuatro kernels están definidos por la implementación de referencia en
+Julia (`julia/SignedRoles/src/pcd.jl`, `df4.jl` y `axis.jl` del repo del
+paper, commit `acc42ab`).
+
+1. **`permute_signs`**: se toman las aristas del triángulo superior, se
+   permutan sus signos (Fisher-Yates) y se reconstruye la matriz simétrica
+   con la misma topología.
+2. **`leading_eigen`**: el mayor valor propio algebraico (no el de mayor
+   módulo) y su vector, sobre la matriz de signos dispersa y simétrica.
+   Vector inicial 1/√n, tolerancia de residuo 1e-10, signo global fijado
+   para que la entrada de mayor módulo sea positiva.
+3. **`pcd_local_search`**: la búsqueda local de mejor respuesta de PCD con
+   k = 2, α = 1, β = 1/n y como máximo 50 barridos. Objetivo
+   f = (N⁺intra − N⁻intra) + α(N⁻inter − N⁺inter) − β Σ|S_m|². La ganancia
+   de mover el nodo i al bloque c es (1+α)M[i,c] − α·η_i − β(2s_c + 1), y
+   la del bloque neutro es 0. Solo se mueve si mejora en más de 1e-12.
+4. **`cl1_replicate`**: una réplica completa del nulo de Cl1. Permuta los
+   signos, calcula el vector propio líder, corre PCD con 5 reinicios
+   aleatorios más uno desde los lados del vector propio, y calcula POL_e
+   sobre la mejor partición. Es la unidad de trabajo que domina el costo de
+   DF4.
+
+La búsqueda local es secuencial en todas las implementaciones. El
+paralelismo es solo entre réplicas, como en el pipeline.
+
+## Paridad (antes de medir)
+
+Las implementaciones usan generadores aleatorios distintos, así que la
+paridad se prueba con entradas fijas que exporta Julia:
+
+- **Vector propio:** en 6 redes de prueba (entre 50 y 5.000 nodos, incluidas
+  dos permutadas), el valor propio tiene que coincidir con el de Julia hasta
+  1e-8 relativo y el vector hasta 1e-6 en norma.
+- **PCD:** Julia exporta la partición inicial y el orden de visita de cada
+  barrido. Cada implementación replica la búsqueda con esas entradas y tiene
+  que dar exactamente la misma partición y el mismo objetivo (hasta 1e-9).
+- **Réplica de Cl1:** en 200 réplicas por red de prueba, la media y la
+  desviación de POL_e tienen que caer dentro del error de Monte Carlo de las
+  de Julia (|Δmedia| < 3 errores estándar).
+
+La implementación que no pasa la paridad no entra a las mediciones. Los
+fixtures viven en `fixtures/` y se generan con `julia/export_fixtures.jl`.
+
+## Datos y submuestras
+
+- **Redes reales** desde `data/processed` del repo del paper (ruta en la
+  variable `SIGNED_DATA`): wikiconflict (2M aristas), Epinions y Slashdot.
+- **Submuestras por bola BFS:** desde un nodo semilla se agregan vecinos por
+  capas hasta alcanzar el tamaño pedido, y la última capa se recorta. Así se
+  conserva la estructura local, cosa que no pasa al muestrear aristas al
+  azar.
+- **Control sintético:** redes plantadas de dos bandos (el generador de
+  `build_synthetic.py`) de los mismos tamaños.
+- Tamaños: 10k, 30k, 100k, 300k y 1M de aristas.
+- Las submuestras se guardan en `data/samples/<red>-<tamaño>-s<semilla>.edges.arrow`,
+  fuera de git, y se reutilizan entre corridas.
+
+## Modos
+
+| | `quick` | `full` |
+|---|---|---|
+| Tamaños | 10k, 30k, 100k | 10k, 30k, 100k, 300k, 1M |
+| Semillas por tamaño y red | 1 | 3 |
+| Réplicas por medición | 5 (+1 de calentamiento) | 30 (+3) |
+| Hilos | 1 | 1 y 12 |
+| Límite por medición | 2 min | 10 min |
+| Duración esperada | 5 a 15 min | horas |
+
+Se corre con `python bench.py --mode quick` o `--mode full`.
+
+## Orden y resultados parciales
+
+- Se recorre por tamaño: todos los lenguajes en 10k, después todos en 30k, y
+  así hasta el mayor. A los pocos minutos ya hay una comparación completa en
+  tamaño chico.
+- Cada medición se agrega como fila a `results/<modo>/runs.csv` apenas
+  termina. Columnas: `impl, network, edges, nodes, seed, kernel, threads,
+  rep, seconds, peak_rss_mb, startup_seconds, commit`.
+- `python report.py results/<modo>` arma la tabla (mediana y rango
+  intercuartil por punto) y la curva de escala (tiempo contra aristas,
+  log-log, una línea por implementación) con lo que haya hasta ese momento.
+  Se puede mirar a mitad de corrida.
+- Si una implementación pasa el límite por medición en un tamaño, no se
+  mide en los mayores y queda marcada como `timeout` en el reporte.
+- El arranque y la compilación (el JIT de Julia y de Numba) se miden aparte y
+  no cuentan en el tiempo por réplica.
+
+## Regla de decisión (fijada antes de medir)
+
+Sobre `cl1_replicate` en el modo `full`, a 300k y 1M de aristas, con 12
+hilos:
+
+- **Rust** si queda a no más de 1,5× del tiempo de Julia y pasa la paridad.
+  Se prefiere por la distribución con `pip`.
+- **Julia** se queda si Rust es más lento que eso o si su vector propio no
+  es confiable (no converge o falla la paridad).
+- **Python + Numba** es candidato si queda a menos de 2× del compilado más
+  rápido, por simplicidad de stack.
+- **C++** solo si gana al resto por más de 1,5×, por su costo de build y
+  distribución.
+
+El reporte final aplica la regla y la justifica con la tabla.
+
+## Estructura del repo
+
+```
+signed-kernels-bench/
+  bench.py               orquestador: submuestras, lanzamiento, paridad
+  report.py              tabla y curva de escala desde runs.csv
+  configs/quick.yaml, configs/full.yaml
+  python/samples.py      bolas BFS y control sintético
+  julia/                 Project.toml con SignedRoles fijado a un commit,
+                         bench.jl, export_fixtures.jl
+  rust/                  crate (lib + bin), PyO3 con maturin
+  cpp/                   CMake, Eigen y Spectra, pybind11 y binario
+  numba/                 kernels.py
+  fixtures/              entradas y salidas de referencia de Julia
+  tests/                 paridad por implementación (pytest)
+  results/               fuera de git
+  data/samples/          fuera de git
+```
+
+Cada implementación expone el mismo binario de línea de comandos:
+`<impl> --kernel <k> --network <arrow> --reps <r> --threads <t> --out <csv>`.
+Escribe filas del esquema común y no hay ningún intermediario entre ella y
+el orquestador.
+
+Dependencia de Julia: `SignedRoles` se agrega desde el repo del paper en
+GitHub, fijado a un commit. Mientras el commit no esté en GitHub, se usa la
+ruta local del repo del paper.
+
+## CI
+
+En GitHub Actions, en cada push y pull request:
+
+1. Se compila cada implementación (Rust con cargo, C++ con CMake, Julia con
+   `Pkg.instantiate`, Numba con pip).
+2. Se corren los tests de paridad contra `fixtures/`.
+3. Se corre una prueba de humo: el modo `quick` solo en 10k, sobre el
+   control sintético (la CI no tiene las redes reales), y el CSV se sube como
+   artifact.
+
+El modo `full` no corre en la CI: los runners compartidos son lentos y
+ruidosos para medir tiempos. Se corre a mano en una máquina fija y su
+`runs.csv` se publica en `results/` con el commit y el hardware anotados.
+
+## Fuera de alcance
+
+- Portar DF4 completo, o cualquier cláusula fuera de Cl1, a otro lenguaje.
+- El scaffold y el CI/CD definitivos del repo del paper: se deciden con el
+  resultado de este benchmark.
+- GPU y clúster.
+- Empaquetar y publicar en PyPI: solo se verifica que el wheel de Rust se
+  construye.

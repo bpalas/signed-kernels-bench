@@ -1,0 +1,9 @@
+results/*
+data/*
+!results/.gitkeep
+!data/.gitkeep
+__pycache__/
+.venv/
+*.egg-info/
+target/
+build/
