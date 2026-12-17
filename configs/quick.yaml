@@ -1,0 +1,14 @@
+mode: quick
+sizes: [10000, 30000, 100000]
+seeds: [1]
+networks:
+  - {name: wikiconflict, arrow: social/wikiconflict.edges.arrow}
+  - {name: epinions, arrow: social/epinions.edges.arrow}
+  - {name: slashdot, arrow: social/slashdot-zoo.edges.arrow}
+  - {name: planted, synthetic: true}
+impls: [julia, rust, cpp, numba]
+kernels: [permute_signs, leading_eigen, pcd_local_search, cl1_replicate]
+threads: [1]
+reps: 5
+warmup: 1
+timeout: 120

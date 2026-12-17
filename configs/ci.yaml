@@ -1,0 +1,11 @@
+mode: ci
+sizes: [10000]
+seeds: [1]
+networks:
+  - {name: planted, synthetic: true}
+impls: [julia, rust, cpp, numba]
+kernels: [cl1_replicate]
+threads: [1]
+reps: 3
+warmup: 1
+timeout: 300
