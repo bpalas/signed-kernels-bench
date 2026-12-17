@@ -5,7 +5,12 @@ const SUB = ARGS[1]
 const OPTS = Dict(ARGS[i] => ARGS[i+1] for i in 2:2:length(ARGS)-1)
 opt(k) = OPTS["--$k"]
 intopt(k) = parse(Int, opt(k))
-rss() = Sys.maxrss() / 2^20
+function rss()
+    for line in eachline("/proc/self/status")
+        startswith(line, "VmHWM:") && return parse(Int, split(line)[2]) / 1024
+    end
+    error("VmHWM not found in /proc/self/status")
+end
 
 const A = read_graph(opt("graph"))
 
@@ -15,7 +20,7 @@ if SUB == "measure"
         run_kernel(kernel, A, Xoshiro(seed + 1_000_000 + w))
     end
     if threads > 1 && warmup > 0
-        wait.([Threads.@spawn(prepare(kernel, A, Xoshiro(seed + 2_000_000 + w))()) for w in 1:threads])
+        wait.([Threads.@spawn(prepare(kernel, A, Xoshiro(seed + 1_000_000 + w))()) for w in 1:warmup])
     end
     println("startup,", time() - T0)
     if threads == 1

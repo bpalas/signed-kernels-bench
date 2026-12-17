@@ -1,4 +1,3 @@
-# Reference outputs every implementation must reproduce (tests/test_parity.py).
 include("common.jl")
 
 const ROOT = joinpath(@__DIR__, "..", "fixtures")
