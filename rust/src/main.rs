@@ -96,9 +96,33 @@ fn main() {
                 }
             } else {
                 let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
-                let t = Instant::now();
-                pool.install(|| (1..=reps).into_par_iter().for_each(|r| { run_kernel(kernel, &g, seed + r); }));
-                println!("{kernel},{threads},-1,{},{}", t.elapsed().as_secs_f64() / reps as f64, rss_mb());
+                let wall = match kernel {
+                    "leading_eigen" => {
+                        let inputs: Vec<Csr> = (1..=reps).map(|r| g.permuted_csr(&mut rng(seed + r))).collect();
+                        let t = Instant::now();
+                        pool.install(|| inputs.par_iter().for_each(|a| { eig::leading_eigen(a); }));
+                        t.elapsed()
+                    }
+                    "pcd_local_search" => {
+                        let mut inputs: Vec<_> = (1..=reps).map(|r| {
+                            let mut rr = rng(seed + r);
+                            let a = g.permuted_csr(&mut rr);
+                            let x0 = pcd::random_start(a.n, &mut rr);
+                            (a, x0, rr)
+                        }).collect();
+                        let t = Instant::now();
+                        pool.install(|| inputs.par_iter_mut().for_each(|(a, x0, rr)| {
+                            pcd::search(a, x0, Orders::Random(rr), 1.0, 1.0 / a.n as f64, 50);
+                        }));
+                        t.elapsed()
+                    }
+                    _ => {
+                        let t = Instant::now();
+                        pool.install(|| (1..=reps).into_par_iter().for_each(|r| { run_kernel(kernel, &g, seed + r); }));
+                        t.elapsed()
+                    }
+                };
+                println!("{kernel},{threads},-1,{},{}", wall.as_secs_f64() / reps as f64, rss_mb());
             }
         }
         "eig" => {
