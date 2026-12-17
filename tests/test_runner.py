@@ -84,3 +84,23 @@ def test_run_marks_unreachable_sizes_as_too_small(tmp_path, monkeypatch):
     assert {r["edges"] for r in small} == {"1000"}
     assert all(r["seconds"] == "" and r["nodes"] == "" for r in small)
     assert len([r for r in rows if r["status"] == "ok"]) == 4
+
+
+def test_run_records_failed_measurement_and_continues(tmp_path, monkeypatch):
+    config = {**CONFIG, "sizes": [500], "impls": ["fast"],
+              "kernels": ["leading_eigen", "cl1_replicate"]}
+
+    def fake_measure(impl, graph, kernel, reps, warmup, threads, seed, timeout):
+        if kernel == "leading_eigen":
+            raise RuntimeError(f"{impl} failed on {graph}:\nboom\ntrace")
+        rows = [{"kernel": kernel, "threads": threads, "rep": 1, "seconds": 0.1,
+                 "peak_rss_mb": 5.0}]
+        return 0.5, rows, 1.0
+
+    monkeypatch.setattr(runner, "measure", fake_measure)
+    monkeypatch.setattr(runner, "parity_ok", lambda impl: True)
+    out = runner.run(config, tmp_path / "out", tmp_path / "data", paper_data=None)
+    with open(out) as f:
+        rows = list(csv.DictReader(f))
+    assert [(r["kernel"], r["status"]) for r in rows] == [("leading_eigen", "error"),
+                                                          ("cl1_replicate", "ok")]

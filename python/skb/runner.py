@@ -90,6 +90,14 @@ def run(config: dict, out_dir: Path, data_dir: Path, paper_data: Path | None) ->
                                     startup, rows, wall = measure(
                                         impl, graph, kernel, config["reps"], config["warmup"],
                                         threads, seed, config["timeout"])
+                                except RuntimeError as exc:
+                                    lines = str(exc).strip().splitlines()
+                                    print(f"[error] {impl} {kernel} t{threads}: "
+                                          f"{lines[1] if len(lines) > 1 else lines[0]}", flush=True)
+                                    writer.writerow({**base, "impl": impl, "kernel": kernel,
+                                                     "threads": threads, "status": "error"})
+                                    f.flush()
+                                    continue
                                 except Timeout:
                                     writer.writerow({**base, "impl": impl, "kernel": kernel,
                                                      "threads": threads, "status": "timeout"})
