@@ -85,8 +85,14 @@ fixtures viven en `fixtures/` y se generan con `julia/export_fixtures.jl`.
 - **Control sintético:** redes plantadas de dos bandos (el generador de
   `build_synthetic.py`) de los mismos tamaños.
 - Tamaños: 10k, 30k, 100k, 300k y 1M de aristas.
-- Las submuestras se guardan en `data/samples/<red>-<tamaño>-s<semilla>.edges.arrow`,
-  fuera de git, y se reutilizan entre corridas.
+- Las redes reales se agregan sobre todos los periodos como
+  `pooled_adjacency` del paper: cada par toma el signo de la suma de
+  `sign * weight` (solo `sign` si no hay columna `weight`), y los pares que
+  se cancelan se descartan.
+- Las submuestras se guardan en
+  `data/samples/<red>-<tamaño>-s<semilla>-v<versión>.tsv`, fuera de git, y se
+  reutilizan entre corridas. La versión sube cuando cambia cómo se
+  construyen, así no se reusan muestras viejas.
 
 ## Modos
 
@@ -108,13 +114,20 @@ Se corre con `python bench.py --mode quick` o `--mode full`.
   tamaño chico.
 - Cada medición se agrega como fila a `results/<modo>/runs.csv` apenas
   termina. Columnas: `impl, network, edges, nodes, seed, kernel, threads,
-  rep, seconds, peak_rss_mb, startup_seconds, commit`.
-- `python report.py results/<modo>` arma la tabla (mediana y rango
-  intercuartil por punto) y la curva de escala (tiempo contra aristas,
-  log-log, una línea por implementación) con lo que haya hasta ese momento.
-  Se puede mirar a mitad de corrida.
-- Si una implementación pasa el límite por medición en un tamaño, no se
-  mide en los mayores y queda marcada como `timeout` en el reporte.
+  rep, seconds, peak_rss_mb, startup_seconds, process_seconds, status,
+  commit`.
+- `python report.py results/<modo>` arma el reporte con lo que haya hasta ese
+  momento (ver "Reporte"). Se puede mirar a mitad de corrida.
+- Si una implementación pasa el límite en una medición, se salta el resto de
+  esa implementación en esa red y ese tamaño, pero sigue en las otras redes
+  del mismo tamaño. Antes de pasar al tamaño siguiente queda fuera de los
+  mayores, y la medición queda como `timeout` en el reporte.
+- Las corridas se pueden retomar: antes de medir se lee el `runs.csv`
+  existente (si sus columnas no son las esperadas, la corrida se detiene con
+  un error) y se saltan las mediciones que ya tienen estado `ok` o
+  `too_small` con el mismo commit.
+- Cada medición corre en su propio grupo de procesos; al pasar el límite se
+  mata el grupo completo, incluidos los procesos hijos.
 - El arranque y la compilación (el JIT de Julia y de Numba) se miden aparte y
   no cuentan en el tiempo por réplica.
 
@@ -132,7 +145,39 @@ hilos:
 - **C++** solo si gana al resto por más de 1,5×, por su costo de build y
   distribución.
 
+Cómo se calcula:
+
+- La regla se aplica solo si hay filas `ok` de `cl1_replicate` con 12 hilos
+  en 300k y en 1M aristas. Si faltan, el reporte dice "regla no aplicable"
+  y muestra las razones por tamaño como provisionales (con el mayor número
+  de hilos medido), sin ganador.
+- Para cada tamaño se toma la mediana de segundos por (red, semilla) e
+  implementación. Solo cuentan los puntos (red, semilla) en que todas las
+  implementaciones medidas en ese tamaño tienen mediana `ok`. En cada punto
+  se divide la mediana de cada implementación por la de Julia, y por tamaño
+  se resume con la media geométrica de esas razones.
+- Rust gana si su razón es ≤ 1,5 en los dos tamaños (estar en los datos
+  implica que pasó la paridad). C++ gana solo si es más de 1,5× más rápido
+  que cada una de las otras en los dos tamaños. Numba es candidato si su
+  razón es menor que 2× la del compilado más rápido en los dos tamaños. Si
+  nada de eso se cumple, se queda Julia.
+
 El reporte final aplica la regla y la justifica con la tabla.
+
+## Reporte
+
+- Por kernel y número de hilos, una tabla por red con la mediana y el rango
+  intercuartil (`0.034 [0.031–0.036]`) por tamaño e implementación. Las
+  redes no se mezclan en una sola mediana.
+- Secciones de `Timeouts` y `Errores` con las mediciones en esos estados.
+- Curva de escala: tiempo contra aristas, log-log, una línea por
+  implementación y red (color por implementación, marcador por red).
+- Por defecto solo usa las filas del último commit presente en `runs.csv`;
+  `--all-commits` las mezcla todas.
+- Notas: `peak_rss_mb` es el VmHWM del proceso que mide (en Numba con varios
+  hilos, la suma de los procesos del pool); `startup_seconds` se mide desde
+  un punto distinto en cada lenguaje, y `process_seconds` cubre el proceso
+  completo.
 
 ## Estructura del repo
 
@@ -169,9 +214,12 @@ En GitHub Actions, en cada push y pull request:
 1. Se compila cada implementación (Rust con cargo, C++ con CMake, Julia con
    `Pkg.instantiate`, Numba con pip).
 2. Se corren los tests de paridad contra `fixtures/`.
-3. Se corre una prueba de humo: el modo `quick` solo en 10k, sobre el
-   control sintético (la CI no tiene las redes reales), y el CSV se sube como
-   artifact.
+3. Se corre una prueba de humo: `python bench.py --mode ci`, que mide
+   `cl1_replicate` con 1 hilo en la muestra plantada de 10k (la CI no tiene
+   las redes reales). El CSV y el reporte se suben como artifact.
+
+En esta etapa la CI no construye el wheel de Rust: queda para cuando se
+agreguen los bindings de Python.
 
 El modo `full` no corre en la CI: los runners compartidos son lentos y
 ruidosos para medir tiempos. Se corre a mano en una máquina fija y su
@@ -219,5 +267,5 @@ Además:
 - El scaffold y el CI/CD definitivos del repo del paper: se deciden con el
   resultado de este benchmark.
 - GPU y clúster.
-- Empaquetar y publicar en PyPI: solo se verifica que el wheel de Rust se
-  construye.
+- Empaquetar y publicar en PyPI, y construir el wheel de Rust: se
+  posterga junto con los bindings.

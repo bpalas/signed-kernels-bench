@@ -46,8 +46,16 @@ python report.py results/quick
 ```
 
 Los resultados se agregan a `results/<modo>/runs.csv`, una fila por medición
-con su estado (`ok`, `timeout`, `too_small` o `error`). El reporte se puede
-generar mientras la corrida sigue en marcha.
+con su estado (`ok`, `timeout`, `too_small` o `error`). Una corrida
+interrumpida se retoma con el mismo comando: se saltan las mediciones que ya
+están `ok` o `too_small` con el mismo commit.
+
+El reporte se puede generar mientras la corrida sigue en marcha. Por defecto
+usa solo las filas del último commit; `python report.py results/quick
+--all-commits` las mezcla todas. La regla de decisión solo se aplica con
+datos del modo `full` (`cl1_replicate` con 12 hilos en 300k y 1M aristas);
+con otros datos el reporte muestra razones provisionales contra Julia, sin
+ganador.
 
 ## Interfaz común
 
