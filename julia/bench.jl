@@ -1,0 +1,41 @@
+const T0 = time()
+include("common.jl")
+
+const SUB = ARGS[1]
+const OPTS = Dict(ARGS[i] => ARGS[i+1] for i in 2:2:length(ARGS)-1)
+opt(k) = OPTS["--$k"]
+intopt(k) = parse(Int, opt(k))
+rss() = Sys.maxrss() / 2^20
+
+const A = read_graph(opt("graph"))
+
+if SUB == "measure"
+    kernel, reps, warmup, threads, seed = opt("kernel"), intopt("reps"), intopt("warmup"), intopt("threads"), intopt("seed")
+    for w in 1:warmup
+        run_kernel(kernel, A, Xoshiro(seed + 1_000_000 + w))
+    end
+    println("startup,", time() - T0)
+    if threads == 1
+        for r in 1:reps
+            t = run_kernel(kernel, A, Xoshiro(seed + r))
+            println(kernel, ",1,", r, ",", t, ",", rss())
+        end
+    else
+        wall = @elapsed Threads.@threads for r in 1:reps
+            run_kernel(kernel, A, Xoshiro(seed + r))
+        end
+        println(kernel, ",", threads, ",-1,", wall / reps, ",", rss())
+    end
+elseif SUB == "eig"
+    print(JSON3.write(eig_json(A)))
+elseif SUB == "pcd-replay"
+    fx = JSON3.read(read(opt("fixture"), String))
+    orders = [Int.(o) .+ 1 for o in fx.pcd.orders]
+    x, f, _ = pcd_local_search(A, Int.(fx.pcd.x0), pcd_params(size(A, 1)), it -> orders[it])
+    print(JSON3.write((x = x, objective = f)))
+elseif SUB == "cl1-stats"
+    vals = cl1_values(A, intopt("reps"), intopt("seed"))
+    print(JSON3.write((mean = mean(vals), sd = std(vals), reps = length(vals))))
+else
+    error("unknown subcommand $SUB")
+end
