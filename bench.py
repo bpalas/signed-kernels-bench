@@ -21,7 +21,13 @@ def main():
     args = parser.parse_args()
     root = Path(__file__).resolve().parent
     config = yaml.safe_load((root / "configs" / f"{args.mode}.yaml").read_text())
-    config["impls"] = [i for i in (args.impls or config["impls"]) if i in available()]
+    requested = args.impls or config["impls"]
+    ready = available()
+    config["impls"] = [i for i in requested if i in ready]
+    dropped = [i for i in requested if i not in ready]
+    if dropped:
+        print(f"skipping unknown or unavailable implementations: {', '.join(dropped)}",
+              flush=True)
     paper = os.environ.get("SIGNED_DATA")
     out = run(config, root / "results" / args.mode, root / "data", Path(paper) if paper else None)
     print(f"wrote {out}")
