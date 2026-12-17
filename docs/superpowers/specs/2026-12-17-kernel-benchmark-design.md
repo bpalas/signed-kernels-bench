@@ -177,6 +177,42 @@ El modo `full` no corre en la CI: los runners compartidos son lentos y
 ruidosos para medir tiempos. Se corre a mano en una máquina fija y su
 `runs.csv` se publica en `results/` con el commit y el hardware anotados.
 
+## Ajustes de implementación
+
+Decisiones que precisan este spec, tomadas al escribir el plan y construir
+las implementaciones:
+
+1. **Formato común de grafo: texto, no Arrow.** Las cuatro implementaciones
+   leen el mismo `.tsv`. Primera línea `n m`; luego `m` líneas `u v s`, con
+   `u < v`, nodos `0..n-1` y `s` en {1, -1}. La lectura cuenta como arranque,
+   no como réplica.
+2. **Sin bindings de Python en esta etapa.** Se mide con binarios; PyO3 y
+   pybind11 no influyen en los tiempos.
+3. **`permute_signs` en Rust, C++ y Numba:** se barajan los signos de la
+   lista de aristas `u < v` (Fisher-Yates) y se reconstruye el CSR simétrico
+   por conteo, en O(n+m). Julia usa su `permute_signs` actual (`sparse()`,
+   que ordena); el reporte lo anota.
+4. **Semillas:** la réplica `r` usa la semilla `seed + r` en el generador de
+   cada lenguaje (`Xoshiro` en Julia, `Xoshiro256PlusPlus` en Rust,
+   `mt19937_64` en C++, el generador global de NumPy dentro de Numba). Los
+   valores no coinciden entre lenguajes; la paridad se prueba con entradas
+   fijas.
+5. **Con más de un hilo** cada medición es una sola fila con `rep = -1` y
+   `seconds` igual al tiempo total dividido por las réplicas.
+
+Además:
+
+- **Solver propio por lenguaje.** Rust implementa Lanczos con reinicio
+  grueso (se conservan 20 vectores de Ritz, con reortogonalización DGKS).
+  Julia calcula un solo par con KrylovKit. C++ usa Spectra y Numba usa
+  ARPACK.
+- **Estados de una medición.** Además de `ok` y `timeout`, `runs.csv` registra
+  `too_small` (la red no tiene componente conexa del tamaño pedido) y `error`
+  (la implementación falló).
+- **El tamaño de 1M aristas del modo `full` puede ser inalcanzable** para
+  Epinions y Slashdot, porque su mayor componente conexa tiene menos
+  aristas. Esas filas quedan como `too_small`.
+
 ## Fuera de alcance
 
 - Portar DF4 completo, o cualquier cláusula fuera de Cl1, a otro lenguaje.
