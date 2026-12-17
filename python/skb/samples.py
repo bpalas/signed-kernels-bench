@@ -1,6 +1,3 @@
-"""Subsamples of real networks (BFS balls) and a planted two-camp control,
-cached as .tsv under the data directory."""
-
 from __future__ import annotations
 
 import functools
@@ -14,14 +11,12 @@ from scipy.sparse.csgraph import breadth_first_order, connected_components
 from skb.graph import Graph, canonical, read_arrow, write_tsv
 
 
-@functools.lru_cache(maxsize=2)
+@functools.cache
 def _load_arrow(path: str) -> Graph:
     return read_arrow(Path(path))
 
 
 def planted(target_edges: int, seed: int, noise: float = 0.1, mean_degree: int = 10) -> Graph:
-    """Random graph with two planted camps: positive within, negative across,
-    each sign flipped with probability `noise`."""
     rng = np.random.default_rng(seed)
     n = max(2 * target_edges // mean_degree, 10)
     camp = rng.integers(0, 2, n)
@@ -40,9 +35,8 @@ def planted(target_edges: int, seed: int, noise: float = 0.1, mean_degree: int =
 
 
 def bfs_ball(g: Graph, target_edges: int, seed: int) -> Graph:
-    """Nodes in BFS order from a random node of the largest connected component;
-    the sample is the first `target_edges` edges ordered by the later BFS position
-    of their ends, so the last layer is cut exactly at the target (ties random)."""
+    """Edges ordered by the later BFS position of their ends, so the last layer
+    is cut exactly at the target (ties random)."""
     if g.m == 0:
         raise ValueError("empty graph")
     rng = np.random.default_rng(seed)
@@ -70,10 +64,11 @@ def permuted(g: Graph, seed: int) -> Graph:
     return Graph(g.n, g.u, g.v, rng.permutation(g.sign))
 
 
+SAMPLE_VERSION = 2
+
+
 def ensure_sample(spec: dict, edges: int, seed: int, data_dir: Path, paper_data: Path | None) -> Path:
-    """Path of the cached sample, building it on first use. `spec` is a
-    network entry of the config: {name, synthetic: true} or {name, arrow}."""
-    path = Path(data_dir) / "samples" / f"{spec['name']}-{edges}-s{seed}.tsv"
+    path = Path(data_dir) / "samples" / f"{spec['name']}-{edges}-s{seed}-v{SAMPLE_VERSION}.tsv"
     if path.exists():
         return path
     if spec.get("synthetic"):

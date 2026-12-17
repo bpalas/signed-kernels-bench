@@ -1,5 +1,40 @@
 import numpy as np
-from skb.graph import Graph, canonical, read_tsv, write_tsv
+import pyarrow as pa
+from pyarrow import ipc
+from skb.graph import Graph, canonical, read_arrow, read_tsv, write_tsv
+
+
+def write_arrow(path, **columns):
+    table = pa.table(columns)
+    with ipc.new_file(path, table.schema) as writer:
+        writer.write_table(table)
+
+
+def pairs_of(g):
+    return {(int(a), int(b)): int(s) for a, b, s in zip(g.u, g.v, g.sign, strict=True)}
+
+
+def test_read_arrow_pools_periods_by_weighted_sign(tmp_path):
+    path = tmp_path / "edges.arrow"
+    write_arrow(
+        path,
+        u=[0, 1, 0, 2, 3, 3, 4],
+        v=[1, 0, 2, 0, 4, 4, 5],
+        t=[1, 2, 1, 2, 1, 2, 1],
+        sign=[1, 1, 1, -1, 1, -1, -1],
+        weight=[1.0, 2.0, 1.0, 1.0, 1.0, 3.0, 2.0],
+    )
+    g = read_arrow(path)
+    # (0,1) +1 +2 -> +; (0,2) +1 -1 cancels; (3,4) +1 -3 -> -; (4,5) -2 -> -
+    assert g.n == 5
+    assert pairs_of(g) == {(0, 1): 1, (2, 3): -1, (3, 4): -1}
+
+
+def test_read_arrow_without_weight_uses_sign(tmp_path):
+    path = tmp_path / "edges.arrow"
+    write_arrow(path, u=[0, 0, 1, 1], v=[1, 1, 2, 2], t=[1, 2, 1, 2], sign=[1, -1, -1, -1])
+    g = read_arrow(path)
+    assert pairs_of(g) == {(0, 1): -1}
 
 
 def test_canonical_merges_orients_and_relabels():

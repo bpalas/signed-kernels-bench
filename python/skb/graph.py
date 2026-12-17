@@ -1,6 +1,3 @@
-"""Common graph format: undirected simple signed graph with u < v and nodes
-0..n-1, written as text so every implementation reads it without Arrow."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -23,15 +20,15 @@ class Graph:
 
 
 def canonical(u, v, sign) -> Graph:
-    """Drop loops, merge repeated pairs by the sign of their summed sign (pairs
-    that cancel are dropped) and relabel the remaining nodes 0..n-1."""
+    """Repeated pairs take the sign of their summed `sign`; pairs that cancel
+    are dropped, and nodes left are relabelled 0..n-1."""
     u = np.asarray(u, np.int64)
     v = np.asarray(v, np.int64)
-    s = np.asarray(sign, np.int64)
+    s = np.asarray(sign, np.float64)
     keep = u != v
     a, b, s = np.minimum(u, v)[keep], np.maximum(u, v)[keep], s[keep]
     pairs, inverse = np.unique(np.column_stack([a, b]), axis=0, return_inverse=True)
-    total = np.zeros(len(pairs), np.int64)
+    total = np.zeros(len(pairs), np.float64)
     np.add.at(total, inverse.reshape(-1), s)
     nonzero = total != 0
     pairs, total = pairs[nonzero], total[nonzero]
@@ -56,8 +53,12 @@ def read_tsv(path: Path) -> Graph:
 
 
 def read_arrow(path: Path) -> Graph:
-    """Edges file of the paper repo (columns u, v, sign; any period column is
-    pooled)."""
+    """Pools all periods like the paper's `pooled_adjacency`: each pair takes
+    the sign of the sum of sign * weight (sign alone when there is no weight
+    column)."""
     with ipc.open_file(path) as reader:
         table = reader.read_all()
-    return canonical(table["u"].to_numpy(), table["v"].to_numpy(), table["sign"].to_numpy())
+    signed = table["sign"].to_numpy().astype(np.float64)
+    if "weight" in table.column_names:
+        signed = signed * table["weight"].to_numpy().astype(np.float64)
+    return canonical(table["u"].to_numpy(), table["v"].to_numpy(), signed)

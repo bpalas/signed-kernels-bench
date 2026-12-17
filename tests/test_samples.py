@@ -69,4 +69,5 @@ def test_ensure_sample_caches(tmp_path):
     first = path.stat().st_mtime_ns
     again = ensure_sample(spec, 500, 1, tmp_path, paper_data=None)
     assert again == path and path.stat().st_mtime_ns == first
+    assert path.name == "planted-500-s1-v2.tsv"
     assert read_tsv(path).m == 500
