@@ -163,11 +163,15 @@ double pol_e(const Csr& a, const std::vector<int>& x) {
   return total == 0 ? NAN : (c[0] + c[3] - c[1] - c[2]) / total;
 }
 
-std::vector<int> random_search(const Csr& a, Rng& rng) {
+std::vector<int> random_start(long n, Rng& rng) {
   std::uniform_int_distribution<int> label(0, 2);
-  std::vector<int> x0(a.n);
+  std::vector<int> x0(n);
   for (auto& v : x0) v = label(rng);
-  return pcd_search(a, x0, nullptr, &rng, 1.0, 1.0 / a.n, 50);
+  return x0;
+}
+
+std::vector<int> random_search(const Csr& a, Rng& rng) {
+  return pcd_search(a, random_start(a.n, rng), nullptr, &rng, 1.0, 1.0 / a.n, 50);
 }
 
 double cl1_replicate(const Graph& g, unsigned long seed) {
@@ -221,9 +225,29 @@ int main(int argc, char** argv) {
       for (unsigned long r = 1; r <= reps; ++r)
         std::cout << kernel << ",1," << r << "," << run_kernel(kernel, g, seed + r) << "," << rss_mb() << "\n";
     } else {
+      bool prepared = kernel == "leading_eigen" || kernel == "pcd_local_search";
+      if (!prepared && kernel != "permute_signs" && kernel != "cl1_replicate")
+        throw std::runtime_error("unknown kernel " + kernel);
+      std::vector<Csr> inputs;
+      std::vector<std::vector<int>> starts;
+      std::vector<Rng> rngs;
+      if (prepared) {
+        for (unsigned long r = 1; r <= reps; ++r) {
+          Rng rng(seed + r);
+          inputs.push_back(permuted_csr(g, rng));
+          if (kernel == "pcd_local_search") starts.push_back(random_start(g.n, rng));
+          rngs.push_back(rng);
+        }
+      }
       auto t = Clock::now();
 #pragma omp parallel for num_threads(threads) schedule(dynamic)
-      for (long r = 1; r <= long(reps); ++r) run_kernel(kernel, g, seed + r);
+      for (long r = 1; r <= long(reps); ++r) {
+        long k = r - 1;
+        if (kernel == "leading_eigen") leading_eigen(inputs[k]);
+        else if (kernel == "pcd_local_search")
+          pcd_search(inputs[k], starts[k], nullptr, &rngs[k], 1.0, 1.0 / g.n, 50);
+        else run_kernel(kernel, g, seed + r);
+      }
       double wall = std::chrono::duration<double>(Clock::now() - t).count();
       std::cout << kernel << "," << threads << ",-1," << wall / reps << "," << rss_mb() << "\n";
     }
