@@ -16,7 +16,7 @@ for file in sort(readdir(joinpath(ROOT, "graphs")))
     x, f, _ = pcd_local_search(A, x0, pcd_params(n), it -> orders[it])
     vals = cl1_values(A, 200, 7)
     out = (graph = "graphs/$file",
-           eig = (value = lambda_1, vector = u),
+           eig = eig_json(A),
            pcd = (x0 = x0, orders = [o .- 1 for o in orders], x = x, objective = f),
            cl1 = (mean = mean(vals), sd = std(vals), reps = 200, seed = 7))
     write(joinpath(ROOT, "$name.json"), JSON3.write(out))

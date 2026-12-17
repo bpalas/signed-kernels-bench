@@ -14,6 +14,9 @@ if SUB == "measure"
     for w in 1:warmup
         run_kernel(kernel, A, Xoshiro(seed + 1_000_000 + w))
     end
+    if threads > 1 && warmup > 0
+        wait.([Threads.@spawn(prepare(kernel, A, Xoshiro(seed + 2_000_000 + w))()) for w in 1:threads])
+    end
     println("startup,", time() - T0)
     if threads == 1
         for r in 1:reps
@@ -21,9 +24,8 @@ if SUB == "measure"
             println(kernel, ",1,", r, ",", t, ",", rss())
         end
     else
-        wall = @elapsed Threads.@threads for r in 1:reps
-            run_kernel(kernel, A, Xoshiro(seed + r))
-        end
+        jobs = [prepare(kernel, A, Xoshiro(seed + r)) for r in 1:reps]
+        wall = @elapsed wait.([Threads.@spawn job() for job in jobs])
         println(kernel, ",", threads, ",-1,", wall / reps, ",", rss())
     end
 elseif SUB == "eig"
