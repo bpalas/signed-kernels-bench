@@ -1,0 +1,20 @@
+cmake_minimum_required(VERSION 3.20)
+project(skb CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+include(FetchContent)
+find_package(Eigen3 3.3 REQUIRED NO_MODULE)
+find_package(OpenMP REQUIRED)
+FetchContent_Declare(spectra GIT_REPOSITORY https://github.com/yixuan/spectra.git GIT_TAG v1.1.0
+                     SOURCE_SUBDIR nonexistent)
+FetchContent_Declare(json URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz)
+FetchContent_MakeAvailable(json spectra)
+
+add_executable(skb src/main.cpp)
+target_include_directories(skb PRIVATE ${spectra_SOURCE_DIR}/include)
+target_link_libraries(skb PRIVATE Eigen3::Eigen OpenMP::OpenMP_CXX nlohmann_json::nlohmann_json)
+target_compile_options(skb PRIVATE -O3 -march=native)
