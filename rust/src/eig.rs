@@ -55,7 +55,6 @@ fn orthogonalize(v: &[f64], n: usize, cols: usize, w: &mut [f64], h: &mut [f64])
     dot(w, w).sqrt()
 }
 
-/// Largest algebraic eigenpair by thick-restart Lanczos (Wu-Simon).
 pub fn leading_eigen(a: &Csr) -> (f64, Vec<f64>) {
     let n = a.n;
     let m = n.min(BASIS);

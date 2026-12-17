@@ -1,7 +1,6 @@
 #include <Spectra/SymEigsSolver.h>
 #include <nlohmann/json.hpp>
 #include <omp.h>
-#include <sys/resource.h>
 
 #include <algorithm>
 #include <chrono>
@@ -198,14 +197,23 @@ double run_kernel(const std::string& kernel, const Graph& g, unsigned long seed)
   if (kernel == "cl1_replicate") { auto t = Clock::now(); cl1_replicate(g, seed); return since(t); }
   Csr a = permuted_csr(g, rng);
   if (kernel == "leading_eigen") { auto t = Clock::now(); leading_eigen(a); return since(t); }
-  if (kernel == "pcd_local_search") { auto t = Clock::now(); random_search(a, rng); return since(t); }
+  if (kernel == "pcd_local_search") {
+    std::vector<int> x0 = random_start(a.n, rng);
+    double beta = 1.0 / a.n;
+    auto t = Clock::now();
+    auto x = pcd_search(a, std::move(x0), nullptr, &rng, 1.0, beta, 50);
+    objective(a, x, 1.0, beta);
+    return since(t);
+  }
   throw std::runtime_error("unknown kernel " + kernel);
 }
 
 double rss_mb() {
-  rusage usage{};
-  getrusage(RUSAGE_SELF, &usage);
-  return usage.ru_maxrss / 1024.0;
+  std::ifstream in("/proc/self/status");
+  std::string line;
+  while (std::getline(in, line))
+    if (line.rfind("VmHWM:", 0) == 0) return std::stod(line.substr(6)) / 1024.0;
+  return NAN;
 }
 
 int main(int argc, char** argv) {
@@ -219,7 +227,7 @@ int main(int argc, char** argv) {
     std::string kernel = opt.at("kernel");
     unsigned long reps = num("reps"), warmup = num("warmup"), seed = num("seed");
     int threads = num("threads");
-    for (unsigned long w = 0; w < warmup; ++w) run_kernel(kernel, g, 1000000 + seed + w);
+    for (unsigned long w = 1; w <= warmup; ++w) run_kernel(kernel, g, seed + 1000000 + w);
     std::cout << "startup," << std::chrono::duration<double>(Clock::now() - t0).count() << "\n";
     if (threads == 1) {
       for (unsigned long r = 1; r <= reps; ++r)
@@ -244,8 +252,11 @@ int main(int argc, char** argv) {
       for (long r = 1; r <= long(reps); ++r) {
         long k = r - 1;
         if (kernel == "leading_eigen") leading_eigen(inputs[k]);
-        else if (kernel == "pcd_local_search")
-          pcd_search(inputs[k], starts[k], nullptr, &rngs[k], 1.0, 1.0 / g.n, 50);
+        else if (kernel == "pcd_local_search") {
+          double beta = 1.0 / g.n;
+          auto x = pcd_search(inputs[k], starts[k], nullptr, &rngs[k], 1.0, beta, 50);
+          objective(inputs[k], x, 1.0, beta);
+        }
         else run_kernel(kernel, g, seed + r);
       }
       double wall = std::chrono::duration<double>(Clock::now() - t).count();

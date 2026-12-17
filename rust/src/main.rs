@@ -15,9 +15,14 @@ fn rng(seed: u64) -> Xoshiro256PlusPlus {
 }
 
 fn rss_mb() -> f64 {
-    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
-    unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
-    usage.ru_maxrss as f64 / 1024.0
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find_map(|l| l.strip_prefix("VmHWM:"))
+                .and_then(|v| v.split_whitespace().next()?.parse::<f64>().ok())
+        })
+        .map_or(f64::NAN, |kb| kb / 1024.0)
 }
 
 fn random_search(a: &Csr, r: &mut Xoshiro256PlusPlus) -> Vec<u8> {
@@ -66,8 +71,11 @@ fn run_kernel(kernel: &str, g: &Graph, seed: u64) -> f64 {
         }
         "pcd_local_search" => {
             let a = g.permuted_csr(&mut r);
+            let x0 = pcd::random_start(a.n, &mut r);
+            let beta = 1.0 / a.n as f64;
             let t = Instant::now();
-            let _ = random_search(&a, &mut r);
+            let x = pcd::search(&a, &x0, Orders::Random(&mut r), 1.0, beta, 50);
+            let _ = pcd::objective(&a, &x, 1.0, beta);
             t.elapsed().as_secs_f64()
         }
         other => panic!("unknown kernel {other}"),
@@ -86,8 +94,8 @@ fn main() {
         "measure" => {
             let (kernel, reps, warmup, threads, seed) =
                 (opts["kernel"], int("reps"), int("warmup"), int("threads") as usize, int("seed"));
-            for w in 0..warmup {
-                run_kernel(kernel, &g, 1_000_000 + seed + w);
+            for w in 1..=warmup {
+                run_kernel(kernel, &g, seed + 1_000_000 + w);
             }
             println!("startup,{}", t0.elapsed().as_secs_f64());
             if threads == 1 {
@@ -112,7 +120,9 @@ fn main() {
                         }).collect();
                         let t = Instant::now();
                         pool.install(|| inputs.par_iter_mut().for_each(|(a, x0, rr)| {
-                            pcd::search(a, x0, Orders::Random(rr), 1.0, 1.0 / a.n as f64, 50);
+                            let beta = 1.0 / a.n as f64;
+                            let x = pcd::search(a, x0, Orders::Random(rr), 1.0, beta, 50);
+                            let _ = pcd::objective(a, &x, 1.0, beta);
                         }));
                         t.elapsed()
                     }
