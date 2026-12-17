@@ -1,6 +1,3 @@
-"""Numba implementation: PCD and CSR construction compiled with Numba, the
-leading eigenpair with ARPACK (scipy eigsh)."""
-
 import time
 
 T0 = time.perf_counter()
@@ -12,7 +9,7 @@ for _var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
 
 import argparse
 import json
-import resource
+import multiprocessing as mp
 from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
@@ -146,6 +143,14 @@ def leading(A, n):
     return float(vals[0]), u
 
 
+def vmhwm_mb():
+    with open("/proc/self/status") as f:
+        for line in f:
+            if line.startswith("VmHWM:"):
+                return int(line.split()[1]) / 1024
+    raise RuntimeError("VmHWM not found")
+
+
 class Kernels:
     def __init__(self, g):
         self.g = g
@@ -186,7 +191,8 @@ class Kernels:
             leading(inputs, self.g.n)
         elif kernel == "pcd_local_search":
             csr, x0 = inputs
-            pcd_search(*csr, x0, NO_ORDERS, seed, 1.0, self.beta, 50)
+            x = pcd_search(*csr, x0, NO_ORDERS, seed, 1.0, self.beta, 50)
+            objective(csr, x, 1.0, self.beta)
         else:
             raise SystemExit(f"unknown kernel {kernel}")
         return time.perf_counter() - t
@@ -204,29 +210,40 @@ def _init(path, kernel):
     _WORKER.run(kernel, 10**9)
 
 
-def _worker_stats():
-    return os.getpid(), resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-
-
-def _warm(args):
-    kernel, seed = args
-    _WORKER.run(kernel, seed)
-    return _worker_stats()
-
-
-def _task(args):
-    kernel, seed, inputs = args
-    return (_WORKER.execute(kernel, seed, inputs),) + _worker_stats()
-
-
 def _cl1(seed):
     return _WORKER.cl1_replicate(seed)
 
 
-def rss_mb():
-    own = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    children = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-    return max(own, children) / 1024
+def _bench_worker(k, kernel, warm_seeds, seeds, barrier, queue):
+    for s in warm_seeds:
+        k.run(kernel, s)
+    inputs = {s: k.prepare(kernel, s) for s in seeds}
+    barrier.wait()
+    for s in seeds:
+        k.execute(kernel, s, inputs[s])
+    barrier.wait()
+    queue.put(vmhwm_mb())
+
+
+def measure_threaded(k, a, warm_seeds, seeds):
+    ctx = mp.get_context("fork")
+    barrier = ctx.Barrier(a.threads + 1)
+    queue = ctx.Queue()
+    procs = [
+        ctx.Process(target=_bench_worker, args=(k, a.kernel, warm_seeds, seeds[i::a.threads], barrier, queue))
+        for i in range(a.threads)
+    ]
+    for p in procs:
+        p.start()
+    barrier.wait(timeout=3600)
+    print(f"startup,{time.perf_counter() - T0}", flush=True)
+    t = time.perf_counter()
+    barrier.wait(timeout=3600)
+    wall = time.perf_counter() - t
+    worker_mb = [queue.get() for _ in procs]
+    for p in procs:
+        p.join()
+    print(f"{a.kernel},{a.threads},-1,{wall / a.reps},{vmhwm_mb() + sum(worker_mb)}")
 
 
 def main():
@@ -240,25 +257,16 @@ def main():
     g = read_tsv(a.graph)
     k = Kernels(g)
     if a.sub == "measure":
-        for w in range(a.warmup):
-            k.run(a.kernel, 1_000_000 + a.seed + w)
-        print(f"startup,{time.perf_counter() - T0}")
+        warm_seeds = [a.seed + 1_000_000 + w for w in range(1, a.warmup + 1)]
+        seeds = [a.seed + r for r in range(1, a.reps + 1)]
         if a.threads == 1:
-            for r in range(1, a.reps + 1):
-                print(f"{a.kernel},1,{r},{k.run(a.kernel, a.seed + r)},{rss_mb()}")
+            for s in warm_seeds:
+                k.run(a.kernel, s)
+            print(f"startup,{time.perf_counter() - T0}")
+            for r, s in enumerate(seeds, 1):
+                print(f"{a.kernel},1,{r},{k.run(a.kernel, s)},{vmhwm_mb()}")
         else:
-            seeds = [a.seed + r for r in range(1, a.reps + 1)]
-            tasks = [(a.kernel, s, k.prepare(a.kernel, s)) for s in seeds]
-            with ProcessPoolExecutor(a.threads, initializer=_init, initargs=(a.graph, a.kernel)) as pool:
-                stats = list(pool.map(_warm, [(a.kernel, 10**9 + i) for i in range(a.threads)]))
-                t = time.perf_counter()
-                results = list(pool.map(_task, tasks))
-                wall = time.perf_counter() - t
-            peaks = {}
-            for pid, kb in stats + [r[1:] for r in results]:
-                peaks[pid] = max(peaks.get(pid, 0), kb)
-            total = (sum(peaks.values()) + resource.getrusage(resource.RUSAGE_SELF).ru_maxrss) / 1024
-            print(f"{a.kernel},{a.threads},-1,{wall / a.reps},{total}")
+            measure_threaded(k, a, warm_seeds, seeds)
     elif a.sub == "eig":
         value, u = leading(to_scipy(build_csr(g.n, g.u, g.v, g.sign), g.n), g.n)
         print(json.dumps({"value": value, "vector": u.tolist()}))
